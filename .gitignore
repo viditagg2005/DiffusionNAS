@@ -39,3 +39,8 @@ artifacts/saea_benchmark
 artifacts/lhfid_validation
 artifacts/sa_ablation
 artifacts/c4
+docs/acl_report/*.aux
+docs/acl_report/*.bbl
+docs/acl_report/*.blg
+docs/acl_report/*.log
+docs/acl_report/*.out

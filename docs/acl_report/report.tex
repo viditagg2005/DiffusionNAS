@@ -1,0 +1,399 @@
+% DiffusionNAS final report (BTP), ACL style. Build: pdflatex report; bibtex report; pdflatex report; pdflatex report
+\documentclass[11pt]{article}
+
+\usepackage[final]{acl}
+\usepackage{times}
+\usepackage{latexsym}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{xcolor}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{xurl}
+\graphicspath{{../figures/}}
+
+\newcommand{\ms}{\,ms}
+\newcommand{\MB}{\,MB}
+\newcommand{\sig}{$^{*}$}
+
+\title{Training-Free Multi-Objective Search for Compressing Stable Diffusion 1.5:\\
+Unit Removal, int8 Weights, Samplers and Surrogate-Assisted LHFiD}
+
+\author{Student Name \\
+  B.Tech Project (BTP) \\
+  Department, Institute \\
+  \texttt{email@institute.edu} \\\And
+  Supervisor Name \\
+  Department, Institute \\
+  \texttt{email@institute.edu} \\}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We ask whether a training-free, multi-objective search over U-Net architecture edits (static removal of attention and ResNet units, int8 weight storage) and inference policies (sampler, step count, guidance, DeepCache and Flexiffusion schedules) can make the frozen Stable Diffusion 1.5 model smaller and faster without losing image quality. All latencies are measured on one workstation GPU (RTX 6000 Ada), every decision is taken on a 48-prompt calibration split, and the key hypotheses are pre-registered and tested on prompt splits that were never used for selection. On 500 held-out COCO prompts, a searched configuration (10-step DDIM, guidance 10.5, int8 weights, one unit removed) has an 812\,MB U-Net checkpoint instead of 1{,}639.5\,MB, needs 0.83\,GB less peak VRAM and 47\% fewer FLOPs, runs 1.58$\times$ faster, and is statistically non-inferior in CLIP prompt alignment (difference $-0.000$, Holm $p=0.0012$); it beats the distilled BK-SDM-small at the same sampler and precision by 1.31 CLIP. Ablation twins show that the compression comes from int8 and sampler choice, while unit removal adds little and shifts outputs away from the original model. On the optimization side, no evolutionary algorithm beats random search at the real budget of 150 evaluations, because calibration CLIP is too noisy to rank good candidates (split-half reliability 0.50). Surrogate benchmarks show that the many-objective LHFiD algorithm needs several hundred evaluations to pay off, so we propose surrogate-assisted LHFiD (SA-LHFiD). On real hardware it improves the median calibration hypervolume by 44\% over random search and 36\% over surrogate-assisted NSGA-II (Holm $p=0.0065$, 6 seeds per arm), and pre-registered ablations identify LHFiD's selection as the active ingredient.
+\end{abstract}
+
+\section{Introduction}
+
+Text-to-image latent diffusion models \citep{rombach2022ldm} are expensive at inference: Stable Diffusion 1.5 (SD1.5) runs a 860\,M-parameter U-Net tens of times per image, with a 1.6\,GB fp16 checkpoint and over 3\,GB of peak GPU memory. Making it cheaper usually involves either \emph{training}, such as distillation into a compact U-Net \citep{kim2024bksdm,li2023snapfusion}, or \emph{training-free} execution reduction that tunes one knob at a time: fewer sampling steps with better solvers \citep{song2021ddim,lu2022dpmsolverpp}, feature caching \citep{ma2024deepcache}, segment-wise step skipping \citep{huang2024flexiffusion}, timestep search \citep{li2023autodiffusion}, or post-training quantization \citep{li2023qdiffusion}.
+
+These knobs interact, and the objectives conflict: prompt alignment, fidelity to the original model, latency, compute, memory and checkpoint size. We therefore treat training-free compression of SD1.5 as a \emph{many-objective} search problem over both static architecture edits and inference policy, with every objective measured on real hardware. Each candidate costs about a minute of GPU time on 96 images, so only about 150 real evaluations per search are affordable, and the quality objectives measured on so few prompts are noisy.
+
+Our contributions are:
+\begin{enumerate}
+\setlength\itemsep{0pt}
+\item A training-free search space that combines \textbf{static unit removal} (weights actually deleted), \textbf{int8 weight storage}, sampler, steps, guidance, DeepCache and Flexiffusion schedules, evaluated on six measured objectives with a pre-registered protocol and four disjoint prompt splits (\S\ref{sec:space}--\ref{sec:protocol}).
+\item A \textbf{confirmed compression result}: on 500 held-out prompts, a searched configuration halves the U-Net checkpoint, cuts peak VRAM by 0.83\,GB and FLOPs by 47\%, runs 1.58$\times$ faster and is non-inferior in prompt alignment; it beats distilled BK-SDM-small at matched sampler and precision (\S\ref{sec:c1}).
+\item A negative but informative architecture finding: \textbf{unit removal adds little once int8 is available} and costs fidelity, as shown by ablation twins (\S\ref{sec:validation}).
+\item An optimization finding and a method: at 150 evaluations, \textbf{no evolutionary algorithm beats random search}; LHFiD \citep{saxena2023lhfid} wins only with more evaluations, and \textbf{surrogate-assisted LHFiD} turns this into a real-hardware gain at the real budget (\S\ref{sec:optimizers}--\ref{sec:c2}).
+\end{enumerate}
+
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Training-free diffusion acceleration.} DeepCache \citep{ma2024deepcache} reuses high-level U-Net features across steps. Flexiffusion \citep{huang2024flexiffusion} searches segment-wise patterns of full, partial and skipped steps on SD1.5 without retraining; it is the closest training-free precedent for execution-structure search. AutoDiffusion \citep{li2023autodiffusion} searches timesteps (on Stable Diffusion) and layer-skipped subnetworks (on ADM). ECAD \citep{aggarwal2026ecad} evolves per-layer caching schedules for diffusion transformers with a quality--latency Pareto front. None of these deletes weights, so none reduces checkpoint size; caching can increase peak memory.
+
+\paragraph{Compact diffusion models.} BK-SDM \citep{kim2024bksdm} and SnapFusion \citep{li2023snapfusion} remove U-Net blocks and recover quality by distillation. LDMOES\footnote{\url{https://openresearch.surrey.ac.uk/esploro/outputs/journalArticle/Lightweight-Diffusion-Models-Based-on-Multi-Objective/991029465502346}} combines multi-objective evolutionary architecture search with knowledge distillation, and DELTA-Diff \citep{song2025deltadiff} uses surrogate-assisted evolution to select distillation paths for SD U-Net compression. Our study is training-free throughout. We compare against BK-SDM as an external distilled reference.
+
+\paragraph{Many-objective and surrogate-assisted evolution.} Pareto dominance loses selection pressure as objectives grow, which motivates reference-vector methods such as NSGA-III \citep{deb2014nsga3}, MOEA/D \citep{zhang2007moead} and RVEA \citep{cheng2016rvea}, and LHFiD \citep{saxena2023lhfid}, which applies \emph{localized high-fidelity dominance} within reference-vector clusters and times its nadir-point estimation by population stabilization \citep{saxena2019stabilization}. For expensive problems, surrogate-assisted EAs such as ParEGO \citep{knowles2006parego}, K-RVEA \citep{chugh2018krvea} and CSEA \citep{pan2019csea} spend real evaluations on surrogate-selected candidates. Mixed-fidelity evaluation for objectives with very different costs \citep{santoshkumar2025mixed} is related to our setting, in which cost objectives are cheap and nearly exact while quality is expensive and noisy. To our knowledge, LHFiD has not previously been used inside a surrogate-assisted loop or applied to training-free diffusion compression.
+
+\section{Search Space}
+\label{sec:space}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}p{0.27\linewidth}p{0.63\linewidth}@{}}
+\toprule
+Group & Choices \\
+\midrule
+Unit removal & any subset of 15 units that passed a single-unit sensitivity probe (attention blocks, channel-preserving ResNets) \\
+Weight precision & fp16, or int8 weight-only (per-output-channel scale, dequantized per call) \\
+Sampler & DDIM or DPM-Solver++; 4--25 steps; guidance 5--12 \\
+Feature reuse & DeepCache (interval 2--5, branch 0--11) or Flexiffusion (4--11 segments of 3 steps; per-segment branch $\{1,3,6\}$, interval $\{1,2,3\}$) \\
+\bottomrule
+\end{tabular}
+\caption{Training-free search space. Unit removal deletes modules, so parameter and byte savings are measured, not estimated.}
+\label{tab:space}
+\end{table}
+
+Table~\ref{tab:space} summarizes the space. A U-Net unit is \emph{removable} if its output can be replaced by its input without breaking tensor shapes: the 16 residual attention blocks and the 8 ResNet blocks whose input and output channels match. Up-block ResNets consume concatenated skip connections and cannot be removed without retraining. Candidates are deduplicated by an \emph{execution signature} (scheduler, guidance and per-step full/partial/null actions), which also merges equivalent configurations expressed by different methods.
+
+\section{Experimental Protocol}
+\label{sec:protocol}
+
+\paragraph{Model and hardware.} \texttt{stable-diffusion-v1-5}, frozen, 512$\times$512, batch 1, fp16, safety checker on. Every job runs on one NVIDIA RTX 6000 Ada Generation (48\,GB). Latency comparisons are made within one allocation, or normalized by a 20-step DDIM reference measured in the same allocation. This is a workstation GPU, not an edge device. The reference takes about 505\,ms, 34.7\,TFLOPs, a 1{,}639\,MB U-Net (859.5\,M parameters) and 3.27\,GB peak VRAM per image.
+
+\paragraph{Prompt splits.} Disjoint MS-COCO 2014 caption splits \citep{lin2014coco}, stratified by caption complexity (simple, relational, detailed): \emph{calibration} (48 prompts $\times$ 2 seeds) for every search and selection decision; an original \emph{hold-out} (128 prompts) used only for an initial benchmark; an untouched \emph{validation} split (128 prompts $\times$ 2 seeds) used once for the finalists; and a 500-prompt \emph{test} split used once for the pre-registered confirmatory test.
+
+\paragraph{Objectives and metrics.} \emph{Prompt alignment}: CLIP score $100\cdot\max(\cos(\text{image},\text{text}),0)$ with frozen CLIP ViT-L/14 \citep{radford2021clip,hessel2021clipscore}. \emph{Fidelity}: CLIP image--image similarity to the reference image for the same prompt and seed. \emph{Distribution}: KID \citep{binkowski2018kid} and FID \citep{heusel2017fid} against 5{,}000 real COCO images and against the reference's own images. \emph{Cost}: CUDA-synchronized p50 end-to-end latency, GFLOPs per image (text encoder, all U-Net calls and VAE decode), peak allocated VRAM, U-Net parameters and stored bytes. Safety-filtered (black) images are counted and kept in every score. Search uses four objectives (CLIP, fidelity, latency, U-Net bytes); GFLOPs and VRAM are measured for every candidate.
+
+\paragraph{Statistics and pre-registration.} Quality differences use a paired prompt-level bootstrap (10{,}000 draws, seeds kept together), with Holm correction \citep{holm1979} within each family. Hypervolume \citep{zitzler1999hv} uses a reference point fixed before the searches: CLIP 25.2 (reference $-1.0$), fidelity 75, 600\,ms, 1{,}700\,MB. Every confirmatory analysis (finalist lock, surrogate benchmark, simulation, C1, C2, ablations) was committed as a protocol file before its data existed.
+
+\section{Method}
+\label{sec:method}
+
+\paragraph{Sensitivity probe.} Each of the 24 removable units is removed alone, six groups are removed together, and int8 storage is applied alone. A unit enters the search space if removing it does not significantly lower CLIP (the upper end of the paired 95\% CI is $\geq 0$) and keeps fidelity $\geq 80$.
+
+\paragraph{Search and finalist lock.} Random search and NSGA-II \citep{deb2002nsga2} use identical variation operators: 150 unique candidates each, three optimizer seeds, and one GPU job per seed with its own reference. A pre-committed rule pools all candidates, normalizes latency by each job's reference, keeps CLIP $\geq$ reference $-1.0$, fidelity $\geq 75$ and at most two extra black images, takes the 4-objective front, and locks up to 10 finalists.
+
+\paragraph{Validation with ablation twins.} On the untouched split, in one allocation: the finalists; an \emph{architecture-ablation twin} for each (same sampler and caching, no unit removal; fp16, and int8 for int8 finalists); DDIM and DPM-Solver++ step sweeps; DeepCache; int8 at 20 steps; Flexiffusion schedules; BK-SDM base/small/tiny; and the reference at the start, middle and end.
+
+\paragraph{Optimizer benchmark on surrogates.} 150 real evaluations are too few to compare selection schemes designed for thousands. Surrogates of all six objectives are therefore fitted to the 900 real evaluations, and random search, NSGA-II, NSGA-III and a reimplementation of LHFiD are compared at 3{,}360 evaluations on 4- and 6-objective formulations, over 5 independently fitted surrogates $\times$ 7 seeds. Das--Dennis reference vectors \citep{das1998nbi} are used throughout.
+
+\paragraph{Surrogate-assisted LHFiD (SA-LHFiD).} The 150 real evaluations are spent as 50 random configurations followed by 5 rounds. Each round (i) refits an ExtraTrees surrogate \citep{geurts2006extratrees} to all noisy observations, (ii) runs LHFiD on it for 1{,}680 virtual evaluations excluding already-evaluated configurations, and (iii) evaluates 20 novel candidates from LHFiD's final population (predicted-nondominated, spread by per-objective best then farthest point). The method was first tested in a pre-registered simulation calibrated to the real problem, then on real evaluations (C2) against SA-NSGA-II (the same loop with NSGA-II inside), random search and NSGA-II, with 6 seeds each.
+
+\section{Results}
+\label{sec:results}
+
+\subsection{Sensitivity probe}
+
+\textbf{int8 weights are free in quality}: the U-Net drops from 1{,}639 to 821\,MB and peak VRAM from 3{,}271 to 2{,}438\,MB, with CLIP $+0.04$ [$-0.26$, $+0.32$] and fidelity 95.9. The cost is $+24\%$ latency from dequantizing on every call. This is a property of our implementation, which a fused int8 kernel would remove, not of int8 itself. \textbf{15 of 24 units are individually removable.} Two are catastrophic: removing \texttt{down0.res0} costs $-11.5$ CLIP with 16 black images out of 96, and \texttt{up3.attn2} costs $-5.1$ CLIP with 15. \textbf{Removals interact}: five individually harmless 32-px attention blocks removed together cost $-3.1$ CLIP. At batch 1, latency does not follow FLOPs: removing all 64-px attention cuts 22\% of FLOPs but only 18\% of latency.
+
+\subsection{Search on calibration}
+
+Of the 900 unique candidates, 233 pass the quality floors. Reference latency drifts 5\% between jobs (485--511\,ms), hence the per-job normalization. \textbf{No optimizer has a consistent advantage at 150 evaluations}: NSGA-II has the higher hypervolume in 2 of 3 seeds, with the same pattern when latency is replaced by the drift-free GFLOPs. The reason is the quality signal. Within the quality-floor region, calibration CLIP has a split-half reliability of only 0.50 (Spearman--Brown), so it correlates at most 0.71 with its own noise-free value. Ranking \emph{good} candidates by CLIP on 96 images is mostly prompt-sampling noise.
+
+\subsection{Validation on an untouched split}
+\label{sec:validation}
+
+\begin{table*}[t]
+\centering
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llrrrrrlr@{}}
+\toprule
+Finalist & Policy & Latency & Speedup & GFLOPs & Peak VRAM & U-Net & $\Delta$CLIP [95\% CI] & Fidelity \\
+\midrule
+nas\_01 & DPM++ 6 steps, g 6.5 & 181\ms & 2.80$\times$ & 12{,}180 & 3{,}270\MB & 1{,}639\MB & $-0.10$ [$-0.41$, $+0.21$] & 86.9 \\
+\textbf{nas\_04} & DDIM 10, g 10.5, int8, $-1$ unit & 322\ms & 1.58$\times$ & 18{,}210 & \textbf{2{,}439}\MB & \textbf{812}\MB & $+0.10$ [$-0.26$, $+0.49$] & 87.5 \\
+nas\_05 & Flexiffusion 30 steps, int8, $-1$ unit & 476\ms & 1.06$\times$ & 28{,}376 & 2{,}554\MB & 818\MB & $-0.07$ [$-0.29$, $+0.15$] & 90.6 \\
+nas\_08 & DPM++ 20, int8, $-3$ units & 566\ms & 0.90$\times$ & 31{,}630 & 2{,}398\MB & 776\MB & $-0.02$ [$-0.57$, $+0.54$] & 82.4 \\
+nas\_09 & DPM++ 25, g 6.5, int8 & 761\ms & 0.67$\times$ & 42{,}705 & 2{,}438\MB & 821\MB & $+0.10$ [$-0.23$, $+0.46$] & 91.0 \\
+nas\_02 & DPM++ 6, g 5, int8 & 214\ms & 2.37$\times$ & 12{,}180 & 2{,}446\MB & 821\MB & $-0.57$ [$-0.99$, $-0.20$] & 86.7 \\
+nas\_03 & DPM++ 6, g 12, int8, $-1$ unit & 212\ms & 2.40$\times$ & 11{,}970 & 2{,}415\MB & 788\MB & $-0.88$ [$-1.37$, $-0.38$]\sig & 80.2 \\
+nas\_00 & DPM++ 6, g 5, $-4$ units & 161\ms & 3.14$\times$ & 10{,}995 & 3{,}128\MB & 1{,}504\MB & $-1.11$ [$-1.66$, $-0.59$]\sig & 79.7 \\
+nas\_07 & DPM++ 20, g 9, int8, $-7$ units & 518\ms & 0.98$\times$ & 29{,}193 & 2{,}319\MB & 696\MB & $-1.20$ [$-1.81$, $-0.58$]\sig & 77.0 \\
+\midrule
+DeepCache & DDIM 20, interval 3 & 233\ms & 2.18$\times$ & 15{,}431 & 3{,}381\MB & 1{,}639\MB & $+0.05$ [$-0.22$, $+0.30$] & 89.3 \\
+DPM++ 8 & native sampler & 224\ms & 2.26$\times$ & 15{,}393 & 3{,}271\MB & 1{,}639\MB & $+0.10$ [$-0.22$, $+0.42$] & 88.4 \\
+DPM++ 4 & native sampler & 136\ms & 3.74$\times$ & 8{,}967 & 3{,}261\MB & 1{,}639\MB & $-1.10$ [$-1.57$, $-0.65$]\sig & 81.6 \\
+int8 & DDIM 20 & 617\ms & 0.82$\times$ & 34{,}672 & 2{,}438\MB & 821\MB & $+0.01$ [$-0.15$, $+0.18$] & 96.3 \\
+\bottomrule
+\end{tabular}}
+\caption{Validation split (128 untouched prompts $\times$ 2 seeds, one allocation; reference 507.1 / 508.0 / 507.3\,ms at the start, middle and end of the job). $\Delta$CLIP is a paired-bootstrap 95\% CI against the 20-step DDIM reference; \sig\ Holm-significant over all 42 comparisons. nas\_06 (Flexiffusion 33 steps, fp16; 1.03$\times$, $-0.06$ CLIP) is omitted. The full table is in Appendix~\ref{app:validation}.}
+\label{tab:validation}
+\end{table*}
+
+Table~\ref{tab:validation} reports the finalists against training-free baselines measured in the same job. Seven of 10 finalists remain inside the pre-registered reference box. Calibration-to-validation rank agreement across finalists is 0.87 for CLIP, 0.96 for fidelity and 0.99 for latency. The best compressed configuration, \textbf{nas\_04}, halves the U-Net bytes, uses 830\,MB less peak VRAM and 47\% fewer FLOPs, and runs 1.58$\times$ faster with no measurable loss in alignment. The fastest quality-preserving configuration, nas\_01 (2.8$\times$), is a sampler and guidance choice rather than an architecture change.
+
+\paragraph{Ablation twins: what the architecture genes contribute.} The int8 twins carry almost all of the compression: removing units on top of int8 saves only 2--125\,MB more. Unit removal never significantly improved CLIP over its twin and always cost fidelity, by $-1.0$ to $-12.1$ points (e.g.\ nas\_07 against its int8 twin: $-1.43$ CLIP, $-12.0$ fidelity). On the validation hypervolume, the finalists reach $4.26\times10^6$ against $0.52\times10^6$ for the plain baselines, but the baselines \emph{plus} twins reach $4.42\times10^6$. The finalists' advantage therefore comes from int8 and the sampler settings the search found, not from removing units. Every configuration with removed units also drifts away from the original model's output distribution (KID against the reference's images, $\times10^3$: nas\_07 $+6.6$, nas\_03 $+5.2$, nas\_00 $+4.5$), whereas configurations without removals are indistinguishable from it ($-0.5$ to $-2.5$).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{validation_front.png}
+\caption{Validation split: CLIP against latency and against U-Net size for finalists, ablation twins, training-free baselines and BK-SDM, all measured in one allocation.}
+\label{fig:validation}
+\end{figure*}
+
+\subsection{Confirmatory test on 500 fresh prompts (C1)}
+\label{sec:c1}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}p{0.47\linewidth}rr@{}}
+\toprule
+Hypothesis & $\Delta$CLIP & Holm $p$ \\
+\midrule
+H1 nas\_04 non-inferior to reference & $-0.000$ & \textbf{0.0012} \\
+H2 nas\_01 non-inferior to reference & $-0.39$ & 0.25 \\
+H3 int8 non-inferior to reference & $-0.03$ & \textbf{0.0005} \\
+H4 nas\_04 $>$ BK-SDM-small$^\dagger$ & $+1.31$ & \textbf{0.0008} \\
+H5 nas\_04 $>$ BK-SDM-base$^\dagger$ & $+0.23$ & 0.25 \\
+\bottomrule
+\end{tabular}
+\caption{Pre-registered C1 hypotheses on 500 fresh COCO prompts (non-inferiority margin 0.5 CLIP; Holm over H1--H5). H1, H3 and H4 are supported. Lower 97.5\% bounds: H1 $-0.25$, H2 $-0.61$, H3 $-0.16$. $^\dagger$BK-SDM at the same sampler (DDIM 10, g 10.5) and int8.}
+\label{tab:c1h}
+\end{table}
+
+\begin{table*}[t]
+\centering
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrrrrr@{}}
+\toprule
+Policy & Latency & GFLOPs & Peak VRAM & U-Net & Params & CLIP & Fidelity & Black/500 & KID$\times10^3$ & FID \\
+\midrule
+Reference (DDIM 20, fp16) & 512\ms & 34{,}672 & 3{,}271\MB & 1{,}639\MB & 860\,M & 26.89 & 100 & 1 & 4.52 & 83.6 \\
+int8 weights (DDIM 20) & 631\ms & 34{,}672 & 2{,}448\MB & 821\MB & 860\,M & 26.87 & 96.1 & 1 & 4.50 & 84.0 \\
+\textbf{nas\_04} (DDIM 10, g 10.5, int8, $-1$ unit) & 325\ms & 18{,}210 & 2{,}439\MB & 812\MB & 851\,M & 26.89 & 86.9 & 8 & 5.67 & 90.0 \\
+nas\_04 twin (no removal) & 334\ms & 18{,}607 & 2{,}443\MB & 821\MB & 860\,M & 26.99 & 89.0 & 1 & 4.79 & 85.4 \\
+nas\_01 (DPM++ 6, g 6.5) & 183\ms & 12{,}180 & 3{,}260\MB & 1{,}639\MB & 860\,M & 26.50 & 86.6 & 2 & 6.89 & 88.6 \\
+DPM++ 8 & 230\ms & 15{,}393 & 3{,}269\MB & 1{,}639\MB & 860\,M & 26.72 & 88.0 & 3 & 7.26 & 88.3 \\
+DeepCache (DDIM 20) & 235\ms & 15{,}431 & 3{,}380\MB & 1{,}639\MB & 860\,M & 26.76 & 88.7 & 0 & 3.83 & 84.6 \\
+BK-SDM-small (DDIM 10, g 10.5, int8) & 220\ms & 12{,}759 & 2{,}075\MB & 461\MB & 483\,M & 25.58 & 80.2 & 3 & 6.55 & 92.5 \\
+BK-SDM-base (DDIM 10, g 10.5, int8) & 233\ms & 13{,}001 & 2{,}169\MB & 553\MB & 580\,M & 26.67 & 82.3 & 3 & 7.17 & 90.7 \\
+\bottomrule
+\end{tabular}}
+\caption{C1 test split (500 COCO prompts, one allocation). KID and FID are against real COCO images. The U-Net checkpoint sizes exported to disk are 1{,}639.5\,MB (fp16), 820.8\,MB (int8) and 812.0\,MB (int8 with one unit removed).}
+\label{tab:c1}
+\end{table*}
+
+Tables~\ref{tab:c1h} and~\ref{tab:c1} report the pre-registered test. \textbf{H1 is confirmed}: nas\_04 has an 812\,MB U-Net checkpoint on disk (fp16: 1{,}639.5\,MB), 832\,MB less peak VRAM, 47\% fewer FLOPs and 1.58$\times$ speed, with prompt alignment non-inferior to the full model. int8 alone is non-inferior too (H3). Post hoc (outside the pre-registered family), nas\_04's no-removal twin (821\,MB, 1.53$\times$) scores $+0.10$ CLIP [$-0.10$, $+0.30$] with fewer black images and lower FID. Its single removed unit saves 9\,MB but raises black images from 1 to 8 of 500 and FID from 85.4 to 90.0, so \textbf{the twin is the configuration to deploy}.
+
+\textbf{Against distillation}, the training-free configuration beats distilled BK-SDM-small at the same sampler and precision by 1.31 CLIP (H4). BK-SDM-base, with 33\% fewer parameters, is smaller and faster than nas\_04 at statistically indistinguishable CLIP (H5), lower fidelity and similar FID. Training-free search therefore reaches the quality of the larger distilled model, but not its cost. Aggressive step reduction is not free: nas\_01 loses 0.39 CLIP and fails the non-inferiority requirement (H2).
+
+\subsection{Many-objective optimizers on surrogates}
+\label{sec:optimizers}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{optimizer_benchmark.png}
+\caption{Surrogate benchmark (5 independently fitted surrogates $\times$ 7 seeds). Median archive hypervolume against the number of evaluations (the dashed line marks the real budget), and final-population hypervolume. Random search leads at 150 evaluations; LHFiD leads from about 336.}
+\label{fig:optimizers}
+\end{figure*}
+
+The surrogates are accurate overall (leave-one-search-seed-out Spearman $\geq 0.94$ for every objective). Inside the reference box, CLIP reaches 0.61--0.69, close to the 0.71 reliability ceiling of measured CLIP itself. \textbf{At the real budget of 150 evaluations, no evolutionary algorithm beats random search} (4 objectives: 0.267 against 0.217--0.227 median archive HV), which matches the real searches. \textbf{At 3{,}360 evaluations with 6 objectives, LHFiD $>$ NSGA-III $>$ NSGA-II $\approx$ random} on archive HV (medians 0.258, 0.232, 0.213, 0.215), and LHFiD $>$ NSGA-III $>$ NSGA-II on final-population HV (0.199, 0.139, 0.105). All claimed pairs are Holm-significant with a consistent sign across surrogates. LHFiD's lead over NSGA-III grows with the number of objectives ($+0.022$ at 4, $+0.064$ at 6), the regime its hf-dominance targets. The many-objective algorithms overtake random between about 336 and 840 evaluations (Figure~\ref{fig:optimizers}). Measured for real, 25 optimizer-chosen points match the surrogate closely (mean absolute error: CLIP 0.32, latency $\sim$3\%, GFLOPs $\sim$2\%), and 24 of 25 are inside the reference box.
+
+\subsection{Surrogate-assisted LHFiD}
+\label{sec:c2}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Arm (150 evaluations) & HGB truth & RF truth \\
+\midrule
+\textbf{SA-LHFiD} & \textbf{0.415} & \textbf{0.338} \\
+SA-LHFiD, noise-aware ties & 0.395 & 0.329 \\
+SA-MOEA/D (extension) & 0.374 & 0.320 \\
+SA-RVEA (extension) & 0.369 & 0.314 \\
+LHFiD & 0.333 & 0.263 \\
+SA-NSGA-II & 0.303 & 0.257 \\
+Random & 0.292 & 0.268 \\
+NSGA-II & 0.260 & 0.208 \\
+\bottomrule
+\end{tabular}
+\caption{Pre-registered simulation: median true hypervolume over 31 seeds. The ``truth'' is a different model family fitted to all 900 real evaluations, with CLIP and fidelity noise calibrated to the measured reliabilities.}
+\label{tab:sim}
+\end{table}
+
+\paragraph{Simulation.} In the pre-registered simulation (Table~\ref{tab:sim}), SA-LHFiD beats random search ($+26$--$42\%$), NSGA-II, LHFiD and SA-NSGA-II under both truths (Holm $p \leq 1.6\times10^{-5}$), and beats SA-RVEA under both truths ($p \leq 0.011$). Surrogate assistance pays off only with a many-objective-capable selector: SA-NSGA-II is no better than random. The noise-aware tie rule does not help.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lrcr@{}}
+\toprule
+Arm & Median HV & Range & In box \\
+\midrule
+\textbf{SA-LHFiD} & \textbf{7.23} & 6.75--8.00 & \textbf{84\%} \\
+SA-NSGA-II & 5.30 & 3.46--6.75 & 23\% \\
+Random & 5.02 & 4.02--5.52 & 24\% \\
+NSGA-II & 4.96 & 2.31--6.63 & 27\% \\
+\bottomrule
+\end{tabular}
+\caption{C2, real hardware (150 evaluations per run, 6 seeds per arm). Hypervolume is $\times10^6$ on calibration. ``In box'' is the share of evaluations after the 50 random starts that land inside the reference box.}
+\label{tab:c2}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.9\textwidth]{c2_sa_lhfid.png}
+\caption{C2 on real hardware. Left: final hypervolume of each seed per arm; every SA-LHFiD seed is above the other arms. Right: number of evaluated configurations inside the reference box over the 150 evaluations.}
+\label{fig:c2}
+\end{figure*}
+
+\paragraph{Real evaluations (C2).} SA-LHFiD beats all three arms (Table~\ref{tab:c2}, Figure~\ref{fig:c2}; Holm $p=0.0065$ each, raw $p=0.0022$, the minimum possible with 6 against 6 runs). Its median hypervolume is 44\% higher than random search, 36\% higher than SA-NSGA-II and 46\% higher than NSGA-II, and its worst seed is at least as good as every other arm's best. The result holds for the drift-free GFLOPs-based hypervolume ($p=0.0022$ for every comparison) and for the hypervolume without CLIP ($p \leq 0.026$). After the random start, 84\% of SA-LHFiD's real evaluations land inside the reference box, 3.1--3.6$\times$ the rate of the other arms. The simulation predicted this ordering.
+
+\subsection{What makes SA-LHFiD work: ablations}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}p{0.36\linewidth}p{0.36\linewidth}p{0.16\linewidth}@{}}
+\toprule
+Change from C2 setting & $\Delta$HV (HGB / RF) & Verdict \\
+\midrule
+\textbf{NSGA-III as inner selector} & \textbf{$-0.074$ / $-0.048$} & worse (both) \\
+k-NN surrogate & $-0.024$ / $-0.023$ & worse (both) \\
+RF or GP surrogate & $-0.015$ to $+0.016$ & none \\
+Batch 10 or 40 & $-0.013$ to $-0.004$ & none \\
+30 or 80 initial points & $-0.024$ to $+0.027$ & not robust \\
+10 or 60 inner generations & $-0.024$ to $-0.006$ & not robust \\
+Greedy-HV pick & $+0.001$ / $+0.001$ & none \\
+\bottomrule
+\end{tabular}
+\caption{Pre-registered ablations on the simulated real problem (31 seeds per truth; Wilcoxon signed-rank against the C2 setting, Holm over 11 arms; an effect is claimed only if it holds under both truths). The NSGA-III swap also lowers the 5-point deliverable hypervolume under both truths.}
+\label{tab:ablation}
+\end{table}
+
+Table~\ref{tab:ablation} shows that \textbf{the selector is the active ingredient}. With the surrogate, budget and all other settings fixed, replacing LHFiD by NSGA-III inside the loop lowers both the archive and the deliverable hypervolume under both truths ($p \leq 2\times10^{-5}$ for the archive). Apart from the weak k-NN surrogate, no other change has an effect that holds under both truths: tree ensembles and a Gaussian process work equally well, and batch size, initial-design size, inner effort and pick rule can be left at their defaults.
+
+\section{Discussion and Conclusions}
+
+\paragraph{Training-free compression of SD1.5 works, but mostly through int8 and the sampler.} The confirmed configuration halves the checkpoint and cuts peak VRAM and FLOPs at non-inferior alignment, and it reaches the quality of a distilled compact model without training. Static unit removal, the most ``architectural'' part of the search space, contributes at most about 8\% more byte savings on top of int8. It lowers fidelity, raises safety-filter failures and shifts the output distribution. Without retraining, deleting units is not worth it.
+
+\paragraph{Optimizer choice matters only with enough evaluations.} At the real budget, noise in the quality objective dominates, and no evolutionary algorithm beats random search. Many-objective selection pays off at a few hundred evaluations, and a surrogate supplies those evaluations cheaply. SA-LHFiD's gain comes from LHFiD's localized high-fidelity dominance rather than from surrogate assistance alone, as the SA-NSGA-II arm and the NSGA-III ablation show.
+
+\paragraph{The calibration quality signal is the bottleneck.} With 96 images, CLIP cannot rank good candidates (reliability 0.50), whereas fidelity to the original model ranks consistently (0.96 rank agreement across splits). Larger calibration sets or more reliable quality proxies would help every optimizer.
+
+\section*{Limitations}
+
+SA-LHFiD's advantage is measured on the calibration archive (C2). A pre-registered held-out test of 5 finalists locked per search method (C3) did not favour SA-LHFiD. Its lock rule picks the best configuration on each objective before filling the remaining slot, so it does not target the hypervolume region the test scores, and the same ordering already holds on calibration data before any test image is generated. A corrected, pre-registered selection test is in progress. All latencies come from one workstation GPU, not an edge device, so we make no edge-deployment claim. Quality is measured with CLIP- and Inception-based metrics only; there is no human study. The int8 latency reflects a simple dequantize-per-call implementation. BK-SDM is distilled from SD-v1.4, not SD1.5. The surrogate-benchmark and simulation conclusions are conditional on surrogate accuracy, which is why C2 was run on real hardware.
+
+\section*{Ethics Statement}
+
+All prompts are MS-COCO captions (CC BY 4.0). The SD1.5 safety checker was kept on, and filtered images are counted as failures in every score. Compression lowers the cost of generating images, which can lower the cost of misuse as well as of legitimate use. We release no new model weights.
+
+\section*{Reproducibility}
+
+Every number in this report comes from a committed script and a result file; the pre-registered protocols are in \texttt{configs/nas/} of the project repository. Checkpoint sizes are produced by \texttt{scripts/export\_int8\_unet.py}, and derived statistics (CLIP reliability, in-box rates) by \texttt{scripts/derived\_stats.py}.
+
+\bibliography{references}
+
+\appendix
+
+\section{Full Validation Table}
+\label{app:validation}
+
+Table~\ref{tab:fullval} lists every run of the validation job (128 untouched prompts $\times$ 2 seeds; one allocation). KID on 256 images is noisy and FID is biased upward, so compare them only across rows of this table.
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llrrrrrrl r r rr@{}}
+\toprule
+Label & Policy & p50 ms & Speedup & GFLOPs & Peak MB & Params (M) & U-Net MB & $\Delta$CLIP [95\% CI] & Fidelity & Black & KID rel & KID real \\
+\midrule
+ref\_a & DDIM 20, g 7.5, fp16 & 507 & 1.00 & 34{,}672 & 3{,}269 & 859.5 & 1{,}639 & reference & 100.0 & 3 & -- & 6.01 \\
+dpm4 & DPM++ 4, g 7.5 & 136 & 3.74 & 8{,}967 & 3{,}261 & 859.5 & 1{,}639 & $-1.10$ [$-1.57$, $-0.65$] & 81.6 & 10 & 3.79 & 10.79 \\
+nas\_00 & DPM++ 6, g 5, $-4$ units & 161 & 3.14 & 10{,}995 & 3{,}128 & 788.5 & 1{,}504 & $-1.11$ [$-1.66$, $-0.59$] & 79.7 & 8 & 4.49 & 9.05 \\
+dpm6 & DPM++ 6, g 7.5 & 179 & 2.83 & 12{,}180 & 3{,}269 & 859.5 & 1{,}639 & $-0.30$ [$-0.65$, $+0.03$] & 86.7 & 5 & $-0.80$ & 8.07 \\
+nas\_00 twin fp16 & DPM++ 6, g 5 & 180 & 2.83 & 12{,}180 & 3{,}258 & 859.5 & 1{,}639 & $-0.53$ [$-0.88$, $-0.19$] & 87.0 & 6 & $-1.01$ & 6.44 \\
+ddim6 & DDIM 6, g 7.5 & 180 & 2.82 & 12{,}180 & 3{,}261 & 859.5 & 1{,}639 & $-1.00$ [$-1.43$, $-0.58$] & 82.3 & 8 & 4.80 & 7.18 \\
+nas\_03 twin fp16 & DPM++ 6, g 12 & 181 & 2.81 & 12{,}180 & 3{,}258 & 859.5 & 1{,}639 & $-0.59$ [$-1.04$, $-0.12$] & 81.4 & 6 & 5.57 & 11.81 \\
+nas\_01 & DPM++ 6, g 6.5 & 181 & 2.80 & 12{,}180 & 3{,}270 & 859.5 & 1{,}639 & $-0.10$ [$-0.41$, $+0.21$] & 86.9 & 4 & $-1.00$ & 7.33 \\
+nas\_03 & DPM++ 6, g 12, int8, $-1$ & 212 & 2.40 & 11{,}970 & 2{,}415 & 825.1 & 788 & $-0.88$ [$-1.37$, $-0.38$] & 80.2 & 3 & 5.20 & 10.65 \\
+nas\_03 twin int8 & DPM++ 6, g 12, int8 & 214 & 2.38 & 12{,}180 & 2{,}438 & 859.8 & 821 & $-0.66$ [$-1.15$, $-0.16$] & 81.5 & 7 & 5.95 & 11.85 \\
+nas\_02 & DPM++ 6, g 5, int8 & 214 & 2.37 & 12{,}180 & 2{,}446 & 859.8 & 821 & $-0.57$ [$-0.99$, $-0.20$] & 86.7 & 8 & $-0.94$ & 6.95 \\
+dpm8 & DPM++ 8, g 7.5 & 224 & 2.26 & 15{,}393 & 3{,}271 & 859.5 & 1{,}639 & $+0.10$ [$-0.22$, $+0.42$] & 88.4 & 3 & $-1.29$ & 7.08 \\
+ddim8 & DDIM 8, g 7.5 & 225 & 2.25 & 15{,}393 & 3{,}261 & 859.5 & 1{,}639 & $-0.22$ [$-0.58$, $+0.11$] & 85.9 & 4 & $-0.49$ & 5.01 \\
+deepcache & DeepCache i3 b0, DDIM 20 & 233 & 2.18 & 15{,}431 & 3{,}381 & 859.5 & 1{,}639 & $+0.05$ [$-0.22$, $+0.30$] & 89.3 & 4 & $-1.62$ & 5.23 \\
+flex\_n7 & Flexiffusion 21 steps & 242 & 2.09 & 16{,}309 & 3{,}372 & 859.5 & 1{,}639 & $-0.05$ [$-0.31$, $+0.22$] & 89.3 & 3 & $-1.36$ & 4.93 \\
+dpm10 & DPM++ 10, g 7.5 & 271 & 1.87 & 18{,}607 & 3{,}260 & 859.5 & 1{,}639 & $+0.01$ [$-0.33$, $+0.35$] & 89.2 & 4 & $-1.42$ & 6.46 \\
+nas\_04 twin fp16 & DDIM 10, g 10.5 & 272 & 1.86 & 18{,}607 & 3{,}271 & 859.5 & 1{,}639 & $+0.14$ [$-0.12$, $+0.39$] & 89.7 & 5 & $-1.51$ & 5.86 \\
+ddim10 & DDIM 10, g 7.5 & 274 & 1.85 & 18{,}607 & 3{,}269 & 859.5 & 1{,}639 & $-0.13$ [$-0.42$, $+0.14$] & 88.3 & 6 & $-1.64$ & 5.88 \\
+bksdm\_tiny & BK-SDM-tiny, DDIM 20 & 292 & 1.74 & 21{,}961 & 2{,}233 & 323.4 & 617 & $-1.71$ [$-2.25$, $-1.16$] & 79.6 & 6 & $-0.40$ & 8.45 \\
+bksdm\_small & BK-SDM-small, DDIM 20 & 320 & 1.58 & 22{,}977 & 2{,}536 & 482.3 & 920 & $-1.55$ [$-2.08$, $-1.02$] & 80.5 & 5 & $-0.66$ & 6.17 \\
+nas\_04 & DDIM 10, g 10.5, int8, $-1$ & 322 & 1.58 & 18{,}210 & 2{,}439 & 850.6 & 812 & $+0.10$ [$-0.26$, $+0.49$] & 87.5 & 3 & 0.38 & 6.50 \\
+nas\_04 twin int8 & DDIM 10, g 10.5, int8 & 329 & 1.54 & 18{,}607 & 2{,}438 & 859.8 & 821 & $+0.00$ [$-0.31$, $+0.31$] & 89.7 & 5 & $-1.34$ & 5.77 \\
+bksdm\_base & BK-SDM-base, DDIM 20 & 335 & 1.51 & 23{,}461 & 2{,}721 & 579.4 & 1{,}105 & $-0.44$ [$-0.86$, $-0.02$] & 83.0 & 4 & $-0.74$ & 7.77 \\
+dpm15 & DPM++ 15, g 7.5 & 386 & 1.32 & 26{,}639 & 3{,}270 & 859.5 & 1{,}639 & $+0.40$ [$+0.09$, $+0.77$] & 90.2 & 1 & $-1.54$ & 6.42 \\
+ddim15 & DDIM 15, g 7.5 & 388 & 1.31 & 26{,}639 & 3{,}256 & 859.5 & 1{,}639 & $+0.02$ [$-0.25$, $+0.26$] & 92.2 & 5 & $-2.14$ & 5.92 \\
+nas\_05 twin fp16 & Flexiffusion 30 steps & 428 & 1.19 & 29{,}848 & 3{,}379 & 859.5 & 1{,}639 & $+0.06$ [$-0.18$, $+0.30$] & 92.0 & 4 & $-2.01$ & 6.26 \\
+nas\_05 & Flexiffusion 30, int8, $-1$ & 476 & 1.06 & 28{,}376 & 2{,}554 & 857.3 & 818 & $-0.07$ [$-0.29$, $+0.15$] & 90.6 & 5 & $-1.01$ & 6.35 \\
+flex\_n11 & Flexiffusion 33 steps & 480 & 1.06 & 33{,}641 & 3{,}372 & 859.5 & 1{,}639 & $+0.02$ [$-0.23$, $+0.29$] & 92.1 & 3 & $-2.15$ & 6.05 \\
+nas\_06 & Flexiffusion 33 steps & 495 & 1.03 & 34{,}474 & 3{,}379 & 859.5 & 1{,}639 & $-0.06$ [$-0.29$, $+0.18$] & 92.1 & 4 & $-2.14$ & 5.46 \\
+nas\_05 twin int8 & Flexiffusion 30, int8 & 500 & 1.02 & 29{,}848 & 2{,}560 & 859.8 & 821 & $+0.18$ [$-0.09$, $+0.47$] & 91.6 & 3 & $-2.03$ & 5.88 \\
+nas\_07 twin fp16 & DPM++ 20, g 9 & 505 & 1.01 & 34{,}672 & 3{,}256 & 859.5 & 1{,}639 & $+0.33$ [$-0.01$, $+0.72$] & 89.1 & 2 & $-1.29$ & 7.45 \\
+nas\_08 twin fp16 & DPM++ 20, g 7.5 & 505 & 1.00 & 34{,}672 & 3{,}260 & 859.5 & 1{,}639 & $+0.23$ [$-0.10$, $+0.60$] & 90.3 & 3 & $-1.59$ & 6.66 \\
+nas\_07 & DPM++ 20, g 9, int8, $-7$ & 518 & 0.98 & 29{,}193 & 2{,}319 & 729.0 & 696 & $-1.20$ [$-1.81$, $-0.58$] & 77.0 & 7 & 6.57 & 7.31 \\
+nas\_08 & DPM++ 20, int8, $-3$ & 566 & 0.90 & 31{,}630 & 2{,}398 & 813.3 & 776 & $-0.02$ [$-0.57$, $+0.54$] & 82.4 & 5 & $-0.05$ & 7.38 \\
+nas\_08 twin int8 & DPM++ 20, int8 & 616 & 0.82 & 34{,}672 & 2{,}438 & 859.8 & 821 & $+0.31$ [$-0.02$, $+0.69$] & 90.3 & 2 & $-1.54$ & 6.35 \\
+int8\_ddim20 & DDIM 20, int8 & 617 & 0.82 & 34{,}672 & 2{,}438 & 859.8 & 821 & $+0.01$ [$-0.15$, $+0.18$] & 96.3 & 5 & $-2.53$ & 6.33 \\
+nas\_07 twin int8 & DPM++ 20, g 9, int8 & 620 & 0.82 & 34{,}672 & 2{,}438 & 859.8 & 821 & $+0.23$ [$-0.09$, $+0.59$] & 89.0 & 4 & $-1.33$ & 7.58 \\
+nas\_09 twin fp16 & DPM++ 25, g 6.5 & 622 & 0.82 & 42{,}705 & 3{,}260 & 859.5 & 1{,}639 & $+0.14$ [$-0.19$, $+0.50$] & 91.0 & 2 & $-1.81$ & 6.09 \\
+ddim25 & DDIM 25, g 7.5 & 626 & 0.81 & 42{,}705 & 3{,}260 & 859.5 & 1{,}639 & $+0.07$ [$-0.12$, $+0.28$] & 94.7 & 3 & $-2.32$ & 5.85 \\
+nas\_09 & DPM++ 25, g 6.5, int8 & 761 & 0.67 & 42{,}705 & 2{,}438 & 859.8 & 821 & $+0.10$ [$-0.23$, $+0.46$] & 91.0 & 3 & $-1.80$ & 5.72 \\
+ddim50 & DDIM 50, g 7.5 & 1{,}223 & 0.41 & 82{,}868 & 3{,}269 & 859.5 & 1{,}639 & $+0.15$ [$-0.14$, $+0.48$] & 91.9 & 2 & $-1.81$ & 6.70 \\
+\bottomrule
+\end{tabular}}
+\caption{All validation runs, sorted by latency (the two repeated references, ref\_b and ref\_c, match ref\_a and are omitted). KID ($\times10^3$, unbiased, can be negative) against the reference's own images (rel) and against 5{,}000 real COCO images (real).}
+\label{tab:fullval}
+\end{table*}
+
+\section{Search Traces}
+\label{app:search}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.85\textwidth]{search_hypervolume.png}\\[4pt]
+\includegraphics[width=0.85\textwidth]{search_candidates.png}
+\caption{Real searches on calibration (3 seeds $\times$ random / NSGA-II $\times$ 150 candidates). Top: hypervolume against evaluations. Bottom: evaluated candidates. Neither optimizer is consistently better at 150 evaluations.}
+\label{fig:search}
+\end{figure*}
+
+Figure~\ref{fig:search} shows the hypervolume traces and the candidates of the six real searches discussed in \S\ref{sec:results}.
+
+\end{document}
