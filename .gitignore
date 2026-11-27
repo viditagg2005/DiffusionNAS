@@ -47,3 +47,6 @@ docs/acl_report/*.out
 docs/abstract/*.aux
 docs/abstract/*.log
 docs/abstract/build.log
+docs/abstract/*.bbl
+docs/abstract/*.blg
+docs/abstract/*.out
