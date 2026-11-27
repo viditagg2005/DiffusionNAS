@@ -305,9 +305,9 @@ Table~\ref{tab:ablation} shows that \textbf{the selector is the active ingredien
 
 SA-LHFiD's advantage is measured on the calibration archive (C2). A pre-registered held-out test of 5 finalists locked per search method (C3) did not favour SA-LHFiD. Its lock rule picks the best configuration on each objective before filling the remaining slot, so it does not target the hypervolume region the test scores, and the same ordering already holds on calibration data before any test image is generated. A corrected, pre-registered selection test is in progress. All latencies come from one workstation GPU, not an edge device, so we make no edge-deployment claim. Quality is measured with CLIP- and Inception-based metrics only; there is no human study. The int8 latency reflects a simple dequantize-per-call implementation. BK-SDM is distilled from SD-v1.4, not SD1.5. The surrogate-benchmark and simulation conclusions are conditional on surrogate accuracy, which is why C2 was run on real hardware.
 
-\section*{Ethics Statement}
+\section*{Acknowledgments}
 
-All prompts are MS-COCO captions (CC BY 4.0). The SD1.5 safety checker was kept on, and filtered images are counted as failures in every score. Compression lowers the cost of generating images, which can lower the cost of misuse as well as of legitimate use. We release no new model weights.
+We thank our supervisor, Prof.\ Dhish K.\ Saxena, for his guidance and feedback throughout this project.
 
 \section*{Reproducibility}
 
