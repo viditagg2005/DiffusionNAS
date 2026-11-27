@@ -15,8 +15,6 @@
 \usepackage{multirow}
 \usepackage{array}
 \usepackage{xurl}
-\usepackage{tikz}
-\usetikzlibrary{positioning,arrows.meta,calc,fit,backgrounds}
 \graphicspath{{../figures/}}
 
 \newcommand{\ms}{\,ms}
@@ -53,40 +51,8 @@ Our contributions are:
 
 \begin{figure*}[t]
 \centering
-\begin{tikzpicture}[
-  font=\scriptsize, >={Stealth[length=4pt]}, node distance=3mm and 3.2mm,
-  box/.style={draw, rounded corners=2pt, align=center, text width=22mm, minimum height=15mm, inner sep=2pt},
-  cal/.style={box, fill=gray!10},
-  held/.style={box, fill=green!12, draw=green!50!black},
-  sim/.style={box, fill=orange!12, draw=orange!60!black},
-  arr/.style={->, thick},
-  lab/.style={font=\scriptsize\itshape, align=center}]
-% compression track
-\node[cal] (space) {\textbf{Search space}\\unit removal (15)\\int8 weights\\sampler, steps, guidance\\DeepCache / Flexiffusion};
-\node[cal, right=of space] (probe) {\textbf{Sensitivity probe}\\24 units, groups, int8\\$\rightarrow$ 15 safe units\\\textit{calib.\ 48$\times$2}};
-\node[cal, right=of probe] (search) {\textbf{Real search}\\random, NSGA-II\\150 evals $\times$ 3 seeds\\\textit{calib.\ 48$\times$2}};
-\node[cal, right=of search] (lock) {\textbf{Finalist lock}\\pre-registered rule\\quality floors, front\\$\rightarrow$ 10 finalists};
-\node[held, right=of lock] (val) {\textbf{Validation}\\finalists + twins\\+ baselines, BK-SDM\\\textit{128 prompts$\times$2}};
-\node[held, right=of val] (c1) {\textbf{C1 confirmatory}\\non-inferiority\\H1--H5, Holm\\\textit{500 fresh prompts}};
-\draw[arr] (space) -- (probe); \draw[arr] (probe) -- (search); \draw[arr] (search) -- (lock);
-\draw[arr] (lock) -- (val); \draw[arr] (val) -- (c1);
-% optimizer track
-\node[sim, below=9mm of space] (evals) {\textbf{900 real}\\\textbf{evaluations}\\6 objectives\\from the searches};
-\node[sim, right=of evals] (bench) {\textbf{Surrogate benchmark}\\NSGA-II/III, LHFiD\\3{,}360 evals\\5 surrogates $\times$ 7 seeds};
-\node[sim, right=of bench] (sa) {\textbf{SA-LHFiD}\\50 random, then 5$\times$:\\fit surrogate $\rightarrow$\\LHFiD (1{,}680 virtual)\\$\rightarrow$ evaluate 20};
-\node[sim, right=of sa] (simu) {\textbf{Simulation}\\calibrated noise\\2 truths $\times$ 31 seeds};
-\node[cal, right=of simu] (c2) {\textbf{C2 real hardware}\\4 arms $\times$ 6 seeds\\150 evals each\\\textit{calib.\ 48$\times$2}};
-\node[sim, right=of c2] (abl) {\textbf{Ablations}\\11 one-change arms\\2 truths $\times$ 31 seeds};
-\draw[arr] (search.south) -- ++(0,-3mm) -| (evals.north);
-\draw[arr] (evals) -- (bench); \draw[arr] (bench) -- node[above, lab]{crossover} node[below, lab]{336--840} (sa);
-\draw[arr] (sa) -- (simu); \draw[arr] (simu) -- (c2); \draw[arr] (c2) -- (abl);
-% track labels
-\begin{scope}[on background layer]
-\node[fit=(space)(c1), inner sep=2.5mm, draw=blue!40, dashed, rounded corners, label={[font=\scriptsize\bfseries, text=blue!60!black, anchor=south west]north west:Compression track: what makes SD1.5 smaller and faster}] {};
-\node[fit=(evals)(abl), inner sep=2.5mm, draw=orange!60, dashed, rounded corners, label={[font=\scriptsize\bfseries, text=orange!60!black, anchor=north west]south west:Optimizer track: making many-objective search work at 150 real evaluations}] {};
-\end{scope}
-\end{tikzpicture}
-\caption{Workflow. Grey boxes use only the calibration split, green boxes use prompt splits never used for selection, and orange boxes run on surrogates or simulations fitted to the real evaluations. Each confirmatory step (lock, C1, surrogate benchmark, simulation, C2, ablations) follows a protocol committed before its data existed.}
+\includegraphics[width=\textwidth]{workflow.pdf}
+\caption{Workflow. Top: the compression track, from the search space to the confirmatory test. Bottom: the optimizer track, which reuses the 900 real evaluations to compare optimizers and to design, simulate, confirm and ablate SA-LHFiD. Box colours show which data each step uses. Each confirmatory step (lock, C1, surrogate benchmark, simulation, C2, ablations) follows a protocol committed before its data existed.}
 \label{fig:workflow}
 \end{figure*}
 
