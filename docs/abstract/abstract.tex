@@ -26,7 +26,7 @@
   \begin{minipage}{0.86\textwidth}
     {\centering\large\bfseries Abstract\par}
     \vspace{0.6em}
-    \noindent DiffNAS compresses Stable Diffusion 1.5 \emph{without training} by jointly searching U-Net edits (unit removal, int8 weights) and inference policy (sampler, steps, guidance, caching). On 500 held-out prompts, the selected configuration halves the U-Net checkpoint, cuts FLOPs by 47\%, runs 1.58$\times$ faster with no measurable loss of prompt alignment, and beats the distilled BK-SDM-small. For the small evaluation budget, surrogate-assisted LHFiD (SA-LHFiD) improves hypervolume by 44\% over random search on real hardware.
+    \noindent DiffNAS compresses Stable Diffusion 1.5 \emph{without training} by jointly searching U-Net edits (unit removal, int8 weights) and inference policy (sampler, steps, guidance, caching). On 500 held-out prompts, the recommended configuration (10-step DDIM, int8 weights) halves the U-Net checkpoint, cuts FLOPs by 46\% and runs 1.53$\times$ faster with no measurable loss of prompt alignment, above the distilled BK-SDM-small. Deleting U-Net units saves only 9\,MB more and raises safety-filter failures. For the small evaluation budget, surrogate-assisted LHFiD (SA-LHFiD) improves hypervolume by 44\% over random search on real hardware.
   \end{minipage}
   \end{center}
   \vspace{1.2em}
@@ -35,38 +35,39 @@
 
 \section{Problem}
 
-Compact diffusion models such as BK-SDM need distillation; training-free accelerators such as DeepCache tune one knob at a time. We search training-free over six measured objectives: CLIP prompt alignment, fidelity, latency, FLOPs, peak memory and checkpoint size. Each evaluation costs a GPU-minute, so a search gets 150 evaluations, and CLIP on 96 images is noisy (split-half reliability 0.50).
+Compact diffusion models such as BK-SDM need distillation. We search training-free over six measured objectives: CLIP prompt alignment, fidelity, latency, FLOPs, peak memory and checkpoint size. Each evaluation costs a GPU-minute, so a search gets 150 evaluations, and CLIP on 96 images is noisy.
 
 \section{Approach}
 
-The search space deletes U-Net units that pass a sensitivity probe, stores weights in int8, and sets sampler, steps, guidance and DeepCache or Flexiffusion schedules. Selection uses 48 calibration prompts; finalists are locked by a pre-registered rule, checked against \emph{ablation twins} (no unit removal) and confirmed on 500 unseen prompts. \textbf{SA-LHFiD} evaluates 50 random configurations, then five rounds of: fit a surrogate, run LHFiD on it, evaluate 20 new candidates.
+The search deletes probe-safe U-Net units, stores weights in int8, and sets sampler, steps, guidance and caching. Selection uses 48 calibration prompts; finalists are locked by a pre-registered rule, compared with \emph{ablation twins} (no unit removal) and confirmed on 500 unseen prompts. \textbf{SA-LHFiD} evaluates 50 random configurations, then five rounds of: fit a surrogate, run LHFiD on it, evaluate 20 new candidates.
 
 \section{Results}
 
 \begin{table}[t]
   \centering
   \small
-  \begin{tabular}{@{}lrrrr@{}}
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lrrrrr@{}}
     \toprule
-    Configuration & Speed & U-Net & VRAM & CLIP \\
+    Configuration & Speed & U-Net & CLIP & FID & Black \\
     \midrule
-    SD1.5, DDIM 20 & 1.00$\times$ & 1{,}640 & 3.27 & 26.89 \\
-    int8 weights only & 0.81$\times$ & 821 & 2.45 & 26.87 \\
-    \textbf{DiffNAS} & \textbf{1.58$\times$} & \textbf{812} & \textbf{2.44} & \textbf{26.89} \\
-    DiffNAS, no removal & 1.53$\times$ & 821 & 2.44 & 26.99 \\
-    BK-SDM-small$^\dagger$ & 2.33$\times$ & 461 & 2.08 & 25.58 \\
+    SD1.5, DDIM 20 & 1.00$\times$ & 1{,}640 & 26.89 & 83.6 & 1 \\
+    int8 only & 0.81$\times$ & 821 & 26.87 & 84.0 & 1 \\
+    \textbf{DiffNAS} & \textbf{1.53$\times$} & \textbf{821} & \textbf{26.99} & \textbf{85.4} & \textbf{1} \\
+    \quad + unit removed & 1.58$\times$ & 812 & 26.89 & 90.0 & 8 \\
+    BK-SDM-small$^\dagger$ & 2.33$\times$ & 461 & 25.58 & 92.5 & 3 \\
     \bottomrule
   \end{tabular}
-  \caption{500 held-out prompts, one GPU job. U-Net in MB, VRAM in GB. DiffNAS: DDIM 10, guidance 10.5, int8, one unit removed. $^\dagger$Distilled; same sampler and int8.}
+  \caption{500 held-out prompts, one GPU job. U-Net in MB; FID against real COCO images; Black: safety-filtered images of 500. DiffNAS: DDIM 10, guidance 10.5, int8. $^\dagger$Distilled; same sampler and int8.}
   \label{tab:c1}
 \end{table}
 
-\paragraph{Compression.} DiffNAS uses 47\% fewer FLOPs and is non-inferior in alignment (margin 0.5 CLIP, Holm $p=0.0012$; Table~\ref{tab:c1}), as is int8 alone ($p=0.0005$). It beats BK-SDM-small by 1.31 CLIP ($p=0.0008$). Ablation twins credit int8 and the sampler; removing units saves under 10\,MB more.
+\paragraph{Compression.} The pre-registered test confirmed the search's top configuration, which also deletes one unit, as non-inferior to the full model (margin 0.5 CLIP, Holm $p=0.0012$), as is int8 alone ($p=0.0005$); it beats BK-SDM-small by 1.31 CLIP ($p=0.0008$). We recommend its twin without the removal (DiffNAS, Table~\ref{tab:c1}): $+0.10$ CLIP [$-0.10$, $+0.30$] against the full model (post hoc). The deleted unit saves 9\,MB but lowers fidelity (86.9 vs 89.0), raises safety-filtered images from 1 to 8 and FID from 85.4 to 90.0.
 
-\paragraph{Search.} At 150 evaluations no evolutionary algorithm beats random search; on surrogates of 900 real evaluations, LHFiD leads NSGA-III and NSGA-II only beyond a few hundred evaluations. SA-LHFiD raises calibration hypervolume by 44\% over random search and 36\% over surrogate-assisted NSGA-II (Holm $p=0.0065$, 6 seeds per arm), placing 84\% of its evaluations in the target region against 23--27\%. LHFiD's selection is the active ingredient.
+\paragraph{Search.} At 150 evaluations no evolutionary algorithm beats random search. SA-LHFiD raises calibration hypervolume by 44\% over random search and 36\% over surrogate-assisted NSGA-II (Holm $p=0.0065$, 6 seeds per arm), placing 84\% of its evaluations in the target region against 23--27\%. LHFiD's selection is the active ingredient.
 
 \section{Conclusion}
 
-SD1.5 compresses $2\times$ and runs $1.5\times$ faster without training or measurable loss of alignment. Surrogate-assisted many-objective search makes a small evaluation budget usable. Results come from one workstation GPU and CLIP-based metrics.
+Int8 weights and sampler choice compress SD1.5 $2\times$ and speed it up $1.5\times$ without training or measurable loss of alignment; deleting units is not worth it. SA-LHFiD makes a small evaluation budget usable. Scope: one workstation GPU, CLIP-based metrics.
 
 \end{document}
