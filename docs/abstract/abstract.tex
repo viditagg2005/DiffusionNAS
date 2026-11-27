@@ -1,5 +1,5 @@
 % DiffNAS one-page extended abstract, ACL template (acl.sty, acl_natbib.bst from github.com/acl-org/acl-style-files).
-% Build: pdflatex abstract; bibtex abstract; pdflatex abstract; pdflatex abstract
+% Build: pdflatex abstract (twice)
 \documentclass[11pt]{article}
 
 \usepackage[final]{acl}
@@ -24,7 +24,7 @@
 
 \begin{figure*}[b]
   \centering
-  \includegraphics[width=0.75\textwidth]{workflow.pdf}
+  \includegraphics[width=\textwidth]{workflow.pdf}
   \caption{DiffNAS workflow: compression track (top) and optimizer track (bottom).}
   \label{fig:workflow}
 \end{figure*}
@@ -35,7 +35,7 @@ DiffNAS compresses Stable Diffusion 1.5 \emph{without training} by jointly searc
 
 \section{Problem}
 
-Compact diffusion models usually need distillation \citep{kim2024bksdm}. We search training-free over six measured objectives (CLIP alignment, fidelity, latency, FLOPs, memory, checkpoint size) with only 150 evaluations, each costing a GPU-minute.
+Compact diffusion models such as BK-SDM usually need distillation. We search training-free over six measured objectives (CLIP alignment, fidelity, latency, FLOPs, memory, checkpoint size) with only 150 evaluations, each costing a GPU-minute.
 
 \section{Approach}
 
@@ -56,14 +56,12 @@ Compact diffusion models usually need distillation \citep{kim2024bksdm}. We sear
   \label{tab:c1}
 \end{table}
 
-The space (Figure~\ref{fig:workflow}) deletes probe-safe U-Net units, stores weights in int8, and sets sampler, steps, guidance and caching. Selection uses 48 calibration prompts; finalists are locked by a pre-registered rule and confirmed on 500 unseen prompts. \textbf{SA-LHFiD} fits a surrogate, runs LHFiD \citep{saxena2023lhfid} on it and evaluates 20 new candidates, for five rounds after 50 random ones.
+The space (Figure~\ref{fig:workflow}) deletes probe-safe U-Net units, stores weights in int8, and sets sampler, steps, guidance and caching. Selection uses 48 calibration prompts; finalists are locked by a pre-registered rule and confirmed on 500 unseen prompts. \textbf{SA-LHFiD} fits a surrogate, runs the many-objective algorithm LHFiD on it and evaluates 20 new candidates, for five rounds after 50 random ones.
 
 \section{Results}
 
 \paragraph{Compression.} DiffNAS (DDIM 10, int8, one unit removed; Table~\ref{tab:c1}) uses 47\% fewer FLOPs, is non-inferior in alignment (margin 0.5 CLIP, Holm $p=0.0012$) and beats BK-SDM-small by 1.31 CLIP. Ablations credit int8 and the sampler, not unit removal.
 
 \paragraph{Search.} At 150 evaluations no evolutionary algorithm beats random search. SA-LHFiD raises calibration hypervolume by 44\% over random search and 36\% over surrogate-assisted NSGA-II (Holm $p=0.0065$, 6 seeds per arm).
-
-\bibliography{../acl_report/references}
 
 \end{document}
