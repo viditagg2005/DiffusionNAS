@@ -1,4 +1,5 @@
-% DiffNAS one-page extended abstract, ACL template (acl.sty, acl_natbib.bst from github.com/acl-org/acl-style-files).
+% DiffNAS one-page extended abstract, ACL template (acl.sty from github.com/acl-org/acl-style-files).
+% The title and a full-width abstract share the two-column header (same \twocolumn[...] mechanism as acl.sty's \maketitle).
 % Build: pdflatex abstract (twice)
 \documentclass[11pt]{article}
 
@@ -8,10 +9,7 @@
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
 \usepackage{microtype}
-\usepackage{graphicx}
 \usepackage{booktabs}
-\usepackage{stfloats}   % lets the full-width workflow figure sit at the bottom of the first page
-\graphicspath{{../figures/}}
 
 \title{DiffNAS: Training-Free Multi-Objective Search\\for Compressing Diffusion Models}
 
@@ -20,24 +18,30 @@
   Supervisor: Prof.\ Dhish K.\ Saxena}
 
 \begin{document}
-\maketitle
 
-\begin{figure*}[b]
-  \centering
-  \includegraphics[width=\textwidth]{workflow.pdf}
-  \caption{DiffNAS workflow: compression track (top) and optimizer track (bottom).}
-  \label{fig:workflow}
-\end{figure*}
-
-\begin{abstract}
-DiffNAS compresses Stable Diffusion 1.5 \emph{without training} by jointly searching U-Net edits and inference policy. The result halves the checkpoint and runs 1.58$\times$ faster with no measurable loss of alignment, beating a distilled model. Surrogate-assisted many-objective search makes the small evaluation budget usable.
-\end{abstract}
+\makeatletter
+\twocolumn[{%
+  \@maketitle
+  \begin{center}
+  \begin{minipage}{0.86\textwidth}
+    {\centering\large\bfseries Abstract\par}
+    \vspace{0.6em}
+    \noindent DiffNAS compresses Stable Diffusion 1.5 \emph{without training} by jointly searching U-Net edits (unit removal, int8 weights) and inference policy (sampler, steps, guidance, caching). On 500 held-out prompts, the selected configuration halves the U-Net checkpoint, cuts FLOPs by 47\%, runs 1.58$\times$ faster with no measurable loss of prompt alignment, and beats the distilled BK-SDM-small. For the small evaluation budget, surrogate-assisted LHFiD (SA-LHFiD) improves hypervolume by 44\% over random search on real hardware.
+  \end{minipage}
+  \end{center}
+  \vspace{1.2em}
+}]
+\makeatother
 
 \section{Problem}
 
-Compact diffusion models such as BK-SDM usually need distillation. We search training-free over six measured objectives (CLIP alignment, fidelity, latency, FLOPs, memory, checkpoint size) with only 150 evaluations, each costing a GPU-minute.
+Compact diffusion models such as BK-SDM need distillation; training-free accelerators such as DeepCache tune one knob at a time. We search training-free over six measured objectives: CLIP prompt alignment, fidelity, latency, FLOPs, peak memory and checkpoint size. Each evaluation costs a GPU-minute, so a search gets 150 evaluations, and CLIP on 96 images is noisy (split-half reliability 0.50).
 
 \section{Approach}
+
+The search space deletes U-Net units that pass a sensitivity probe, stores weights in int8, and sets sampler, steps, guidance and DeepCache or Flexiffusion schedules. Selection uses 48 calibration prompts; finalists are locked by a pre-registered rule, checked against \emph{ablation twins} (no unit removal) and confirmed on 500 unseen prompts. \textbf{SA-LHFiD} evaluates 50 random configurations, then five rounds of: fit a surrogate, run LHFiD on it, evaluate 20 new candidates.
+
+\section{Results}
 
 \begin{table}[t]
   \centering
@@ -49,19 +53,20 @@ Compact diffusion models such as BK-SDM usually need distillation. We search tra
     SD1.5, DDIM 20 & 1.00$\times$ & 1{,}640 & 3.27 & 26.89 \\
     int8 weights only & 0.81$\times$ & 821 & 2.45 & 26.87 \\
     \textbf{DiffNAS} & \textbf{1.58$\times$} & \textbf{812} & \textbf{2.44} & \textbf{26.89} \\
+    DiffNAS, no removal & 1.53$\times$ & 821 & 2.44 & 26.99 \\
     BK-SDM-small$^\dagger$ & 2.33$\times$ & 461 & 2.08 & 25.58 \\
     \bottomrule
   \end{tabular}
-  \caption{500 held-out prompts, one GPU job. U-Net in MB, VRAM in GB. $^\dagger$Distilled; same sampler, int8.}
+  \caption{500 held-out prompts, one GPU job. U-Net in MB, VRAM in GB. DiffNAS: DDIM 10, guidance 10.5, int8, one unit removed. $^\dagger$Distilled; same sampler and int8.}
   \label{tab:c1}
 \end{table}
 
-The space (Figure~\ref{fig:workflow}) deletes probe-safe U-Net units, stores weights in int8, and sets sampler, steps, guidance and caching. Selection uses 48 calibration prompts; finalists are locked by a pre-registered rule and confirmed on 500 unseen prompts. \textbf{SA-LHFiD} fits a surrogate, runs the many-objective algorithm LHFiD on it and evaluates 20 new candidates, for five rounds after 50 random ones.
+\paragraph{Compression.} DiffNAS uses 47\% fewer FLOPs and is non-inferior in alignment (margin 0.5 CLIP, Holm $p=0.0012$; Table~\ref{tab:c1}), as is int8 alone ($p=0.0005$). It beats BK-SDM-small by 1.31 CLIP ($p=0.0008$). Ablation twins credit int8 and the sampler; removing units saves under 10\,MB more.
 
-\section{Results}
+\paragraph{Search.} At 150 evaluations no evolutionary algorithm beats random search; on surrogates of 900 real evaluations, LHFiD leads NSGA-III and NSGA-II only beyond a few hundred evaluations. SA-LHFiD raises calibration hypervolume by 44\% over random search and 36\% over surrogate-assisted NSGA-II (Holm $p=0.0065$, 6 seeds per arm), placing 84\% of its evaluations in the target region against 23--27\%. LHFiD's selection is the active ingredient.
 
-\paragraph{Compression.} DiffNAS (DDIM 10, int8, one unit removed; Table~\ref{tab:c1}) uses 47\% fewer FLOPs, is non-inferior in alignment (margin 0.5 CLIP, Holm $p=0.0012$) and beats BK-SDM-small by 1.31 CLIP. Ablations credit int8 and the sampler, not unit removal.
+\section{Conclusion}
 
-\paragraph{Search.} At 150 evaluations no evolutionary algorithm beats random search. SA-LHFiD raises calibration hypervolume by 44\% over random search and 36\% over surrogate-assisted NSGA-II (Holm $p=0.0065$, 6 seeds per arm).
+SD1.5 compresses $2\times$ and runs $1.5\times$ faster without training or measurable loss of alignment. Surrogate-assisted many-objective search makes a small evaluation budget usable. Results come from one workstation GPU and CLIP-based metrics.
 
 \end{document}
