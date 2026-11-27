@@ -1,0 +1,123 @@
+% DiffNAS one-page extended abstract. Build: pdflatex abstract  (figure: ../figures/workflow.pdf)
+\documentclass[10pt]{article}
+\usepackage[a4paper,margin=1.5cm,top=1.2cm,bottom=1.3cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{tgtermes}
+\usepackage{tgheros}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage[table]{xcolor}
+\usepackage[most]{tcolorbox}
+\graphicspath{{../figures/}}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3pt}
+
+\definecolor{navy}{HTML}{1F3A5F}
+\definecolor{accent}{HTML}{C26A00}
+\definecolor{good}{HTML}{2E7D32}
+\definecolor{tile}{HTML}{EEF3F9}
+\newcommand{\hd}[1]{\par\vspace{3pt}{\sffamily\bfseries\color{navy}\large #1}\par\vspace{1pt}}
+\newcommand{\sffb}[1]{{\sffamily\bfseries #1}}
+\newcommand{\metric}[2]{%
+  \begin{tcolorbox}[colback=tile,colframe=tile,arc=2pt,boxsep=0pt,left=3pt,right=3pt,top=4pt,bottom=4pt,
+    width=\linewidth,halign=center,valign=center,height=15.5mm]
+  {\sffamily\bfseries\color{navy}\Large #1}\\[1pt]{\sffamily\scriptsize #2}
+  \end{tcolorbox}}
+
+\begin{document}
+
+% ---------------- title band ----------------
+\begin{tcolorbox}[colback=navy,colframe=navy,arc=0pt,boxsep=4pt,left=8pt,right=8pt,top=6pt,bottom=6pt]
+\color{white}\sffamily
+{\bfseries\LARGE DiffNAS}\hspace{0.6em}{\large Training-Free Multi-Objective Search for Compressing Diffusion Models}\\[5pt]
+{\normalsize Vidit Aggarwal, Amritanshu Tiwari \quad$\cdot$\quad Supervisor: Prof.\ Dhish K.\ Saxena \quad$\cdot$\quad DSAI, IIT Roorkee}
+\end{tcolorbox}
+
+\vspace{2pt}
+% ---------------- headline numbers ----------------
+\begin{tabularx}{\linewidth}{@{}*{5}{>{\centering\arraybackslash}X}@{}}
+\metric{2.0$\times$ smaller}{U-Net checkpoint\\1{,}639.5 $\rightarrow$ 812\,MB} &
+\metric{1.58$\times$ faster}{512 $\rightarrow$ 325\,ms per image} &
+\metric{$-$47\% FLOPs}{and $-$0.83\,GB peak VRAM} &
+\metric{No quality loss}{CLIP $-0.000$ on 500 held-out\\prompts (Holm $p=0.0012$)} &
+\metric{+44\% HV}{surrogate-assisted LHFiD\\vs random search}
+\end{tabularx}
+
+% ---------------- abstract ----------------
+\hd{Abstract}
+Making Stable Diffusion cheaper usually requires \emph{training} (distillation) or tuning one inference knob at a time. We instead cast \textbf{training-free compression} of SD1.5 as a \textbf{many-objective search} over U-Net edits (deleting attention and ResNet units, int8 weights) and inference policy (sampler, steps, guidance, DeepCache and Flexiffusion schedules). Six objectives are measured on real hardware: prompt alignment, fidelity, latency, FLOPs, memory and checkpoint size. All selection uses a 48-prompt calibration split; the key claims are \textbf{pre-registered} and tested on unseen prompts. The searched configuration \textbf{halves the checkpoint and runs 1.58$\times$ faster with no loss in prompt alignment}, and \textbf{beats distilled BK-SDM-small by 1.31 CLIP}. For the tight evaluation budget we propose \textbf{surrogate-assisted LHFiD (SA-LHFiD)}: \textbf{+44\%} hypervolume over random search on real hardware.
+
+% ---------------- workflow ----------------
+\hd{Workflow}
+\includegraphics[width=\linewidth]{workflow.pdf}
+
+% ---------------- results, two columns ----------------
+\noindent
+\begin{minipage}[t]{0.535\linewidth}
+\hd{Result 1: training-free compression, confirmed}
+{\small Pre-registered test, 500 unseen COCO prompts, one GPU job.}\\[1pt]
+{\small
+\setlength{\tabcolsep}{3.2pt}
+\rowcolors{2}{white}{tile}
+\begin{tabularx}{\linewidth}{@{}Xrrrrr@{}}
+\toprule
+\sffb{Configuration} & \sffb{ms} & \sffb{Speed} & \sffb{U-Net} & \sffb{VRAM} & \sffb{CLIP} \\
+\midrule
+SD1.5, 20-step DDIM & 512 & 1.00$\times$ & 1{,}639 & 3{,}271 & 26.89 \\
+int8 weights only & 631 & 0.81$\times$ & 821 & 2{,}448 & 26.87 \\
+\textbf{Searched (DiffNAS)} & \textbf{325} & \textbf{1.58$\times$} & \textbf{812} & \textbf{2{,}439} & \textbf{26.89} \\
+\quad same, no unit removal & 334 & 1.53$\times$ & 821 & 2{,}443 & \textbf{26.99} \\
+BK-SDM-small (distilled)$^\dagger$ & 220 & 2.33$\times$ & 461 & 2{,}075 & 25.58 \\
+\bottomrule
+\end{tabularx}}\\[2pt]
+{\footnotesize Searched: 10-step DDIM, guidance 10.5, int8 weights, one unit removed. U-Net and VRAM in MB. $^\dagger$Same sampler and int8.}
+\begin{itemize}[leftmargin=10pt,itemsep=1pt,topsep=2pt,parsep=0pt]
+\item \textcolor{good}{\sffb{Non-inferior}} alignment (margin 0.5 CLIP, $p=0.0012$); int8 alone too ($p=0.0005$).
+\item \textcolor{good}{\sffb{Beats distillation}}: $+1.31$ CLIP over BK-SDM-small at equal settings ($p=0.0008$).
+\item \sffb{Ablation twins:} int8 and sampler settings do the work; deleting units saves $<$10\,MB more, so deploy the no-removal twin.
+\end{itemize}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.44\linewidth}
+\hd{Result 2: making search work on a budget}
+{\small A real evaluation costs $\sim$1 GPU-minute: 150 per search.}
+\begin{itemize}[leftmargin=10pt,itemsep=1pt,topsep=2pt,parsep=0pt]
+\item At 150 evaluations, \textbf{no evolutionary algorithm beats random search}: CLIP on 96 images has a split-half reliability of only 0.50.
+\item On surrogates of 900 real evaluations, \textbf{LHFiD $>$ NSGA-III $>$ NSGA-II} at 3{,}360 evaluations, more so with more objectives.
+\item \textbf{SA-LHFiD} supplies those evaluations through a surrogate. Results on real hardware, 6 seeds per arm:
+\end{itemize}
+{\small
+\rowcolors{2}{white}{tile}
+\begin{tabularx}{\linewidth}{@{}Xrr@{}}
+\toprule
+\sffb{Search method} & \sffb{Median HV} & \sffb{Useful evals} \\
+\midrule
+\textbf{SA-LHFiD (ours)} & \textbf{7.23} & \textbf{84\%} \\
+Surrogate + NSGA-II & 5.30 & 23\% \\
+Random search & 5.02 & 24\% \\
+NSGA-II & 4.96 & 27\% \\
+\bottomrule
+\end{tabularx}}\\[2pt]
+{\footnotesize Calibration HV $\times10^6$; Holm $p=0.0065$ vs each arm. Ablations: \textbf{LHFiD's selection is the active ingredient}.}
+\end{minipage}
+
+% ---------------- takeaways ----------------
+\vspace{4pt}
+\begin{tcolorbox}[colback=accent!8,colframe=accent,arc=2pt,boxsep=2pt,left=6pt,right=6pt,top=3pt,bottom=3pt,
+  title={\sffamily\bfseries Key takeaways},coltitle=white,colbacktitle=accent,fonttitle=\small]
+\small
+\textbf{(1)} SD1.5 compresses $2\times$ and runs $1.5\times$ faster \emph{without training}, at no measurable cost in alignment.
+\textbf{(2)} int8 and sampler choice matter; deleting units does not.
+\textbf{(3)} SA-LHFiD finds 3$\times$ more useful configurations than random search.
+\textbf{(4)} Four disjoint prompt splits, pre-registered tests, Holm-corrected bootstrap CIs.
+\end{tcolorbox}
+
+\vspace{1pt}
+{\scriptsize\color{black!60} Scope: latencies are from one workstation GPU (NVIDIA RTX 6000 Ada), not an edge device. Quality is measured with CLIP, KID and FID, without a human study. SA-LHFiD's gains are measured as calibration-set hypervolume.}
+
+\par\typeout{ONEPAGE-REMAINING=\the\dimexpr\pagegoal-\pagetotal\relax}
+\end{document}
