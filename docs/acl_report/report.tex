@@ -24,13 +24,9 @@
 \title{Training-Free Multi-Objective Search for Compressing Stable Diffusion 1.5:\\
 Unit Removal, int8 Weights, Samplers and Surrogate-Assisted LHFiD}
 
-\author{Student Name \\
+\author{Vidit Aggarwal, Amritanshu Tiwari \\
   B.Tech Project (BTP) \\
-  Department, Institute \\
-  \texttt{email@institute.edu} \\\And
-  Supervisor Name \\
-  Department, Institute \\
-  \texttt{email@institute.edu} \\}
+  DSAI, IIT Roorkee \\}
 
 \begin{document}
 \maketitle
@@ -41,7 +37,7 @@ We ask whether a training-free, multi-objective search over U-Net architecture e
 
 \section{Introduction}
 
-Text-to-image latent diffusion models \citep{rombach2022ldm} are expensive at inference: Stable Diffusion 1.5 (SD1.5) runs a 860\,M-parameter U-Net tens of times per image, with a 1.6\,GB fp16 checkpoint and over 3\,GB of peak GPU memory. Making it cheaper usually involves either \emph{training}, such as distillation into a compact U-Net \citep{kim2024bksdm,li2023snapfusion}, or \emph{training-free} execution reduction that tunes one knob at a time: fewer sampling steps with better solvers \citep{song2021ddim,lu2022dpmsolverpp}, feature caching \citep{ma2024deepcache}, segment-wise step skipping \citep{huang2024flexiffusion}, timestep search \citep{li2023autodiffusion}, or post-training quantization \citep{li2023qdiffusion}.
+Text-to-image latent diffusion models \citep{rombach2022ldm} are expensive at inference: Stable Diffusion 1.5 (SD1.5) runs an 860\,M-parameter U-Net tens of times per image, with a 1.6\,GB fp16 checkpoint and over 3\,GB of peak GPU memory. Making it cheaper usually involves either \emph{training}, such as distillation into a compact U-Net \citep{kim2024bksdm,li2023snapfusion}, or \emph{training-free} execution reduction that tunes one knob at a time: fewer sampling steps with better solvers \citep{song2021ddim,lu2022dpmsolverpp}, feature caching \citep{ma2024deepcache}, segment-wise step skipping \citep{huang2024flexiffusion}, timestep search \citep{li2023autodiffusion}, or post-training quantization \citep{li2023qdiffusion}.
 
 These knobs interact, and the objectives conflict: prompt alignment, fidelity to the original model, latency, compute, memory and checkpoint size. We therefore treat training-free compression of SD1.5 as a \emph{many-objective} search problem over both static architecture edits and inference policy, with every objective measured on real hardware. Each candidate costs about a minute of GPU time on 96 images, so only about 150 real evaluations per search are affordable, and the quality objectives measured on so few prompts are noisy.
 
