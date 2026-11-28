@@ -46,7 +46,7 @@ Our main contributions are:
 \begin{enumerate}
 \setlength\itemsep{0pt}
 \item \textbf{A training-free compressed SD1.5.} On 500 held-out prompts, a pre-registered test confirms that the searched configuration is non-inferior to the full model in prompt alignment and outscores the distilled BK-SDM-small at the same sampler and precision. Our recommended variant (10-step DDIM, int8 weights) halves the U-Net checkpoint, needs 46\% fewer FLOPs and 0.83\,GB less peak memory, and runs 1.53$\times$ faster (\S\ref{sec:c1}).
-\item \textbf{SA-LHFiD}, a surrogate-assisted many-objective search for expensive evaluations. On real hardware it improves calibration hypervolume by 44\% over random search and by 36\% over a surrogate-assisted NSGA-II, and ablations identify LHFiD's selection as the source of the gain (\S\ref{sec:optimizers}--\ref{sec:ablation}).
+\item \textbf{SA-LHFiD}, a surrogate-assisted many-objective search for expensive evaluations. On real hardware it improves calibration hypervolume by 44\% over random search and by 36\% over a surrogate-assisted NSGA-II, and ablations identify LHFiD's selection as the source of the gain (\S\ref{sec:c2}--\ref{sec:ablation}).
 \end{enumerate}
 Both results rest on a pre-registered protocol with four disjoint prompt splits. \emph{Ablation twins}, configurations identical except for unit removal, further show that int8 storage and the sampler carry the compression, whereas deleting units without retraining is not worth its cost in fidelity and safety-filter failures (\S\ref{sec:validation}).
 
@@ -133,11 +133,15 @@ C2 (real hardware) & 6 optimizer seeds per arm \\
 \section{Results}
 \label{sec:results}
 
+We report the results in two parts. Sections~\ref{sec:probe}--\ref{sec:c1} build and confirm the compressed model, whose headline result is the confirmatory test in \S\ref{sec:c1}. Sections~\ref{sec:c2}--\ref{sec:ablation} evaluate SA-LHFiD, led by its real-hardware comparison in \S\ref{sec:c2}.
+
 \subsection{Sensitivity probe}
+\label{sec:probe}
 
 \textbf{Storing weights in int8 costs no quality.} It shrinks the U-Net from 1{,}639 to 821\,MB and peak memory from 3{,}271 to 2{,}438\,MB, with a CLIP change of $+0.04$ [$-0.26$, $+0.32$] and fidelity 95.9. Its only cost is 24\% higher latency, because our implementation dequantizes the weights on every call; a fused int8 kernel would remove this overhead. \textbf{Fifteen of the 24 units can be removed individually}, while two are catastrophic: removing \texttt{down0.res0} costs 11.5 CLIP points and blanks 16 of 96 images, and removing \texttt{up3.attn2} costs 5.1 points and blanks 15. \textbf{Removals also interact}: five 32-px attention blocks that are each harmless cost 3.1 CLIP points when removed together. Finally, at batch size 1 latency does not track FLOPs: removing all 64-px attention saves 22\% of FLOPs but only 18\% of latency.
 
 \subsection{Search on calibration}
+\label{sec:search}
 
 Of the 900 unique candidates, 233 pass the quality floors. The reference latency varies by 5\% between jobs (485--511\,ms), which is why latency is normalized per job. These searches also show why the search itself needs help: with 150 evaluations, neither optimizer is consistently better, as NSGA-II has the higher hypervolume in only two of three seeds, under both latency- and GFLOPs-based hypervolume. Among good candidates, CLIP measured on 96 images is too noisy to rank them reliably, which motivates the surrogate-assisted search of \S\ref{sec:c2}.
 
@@ -231,43 +235,8 @@ Tables~\ref{tab:c1h} and~\ref{tab:c1} report the pre-registered test. \textbf{H1
 
 \textbf{Against distillation}, the training-free configuration outscores BK-SDM-small at the same sampler and precision by 1.31 CLIP points (H4). BK-SDM-base, which has 33\% fewer parameters, is smaller and faster than nas\_04 with statistically indistinguishable CLIP (H5), lower fidelity and similar FID: training-free search matches the quality of the larger distilled model, though not its cost. Aggressive step reduction has a price, too: nas\_01 loses 0.39 CLIP points and fails the non-inferiority test (H2).
 
-\subsection{Many-objective optimizers on surrogates}
-\label{sec:optimizers}
-
-\begin{figure*}[t]
-\centering
-\includegraphics[width=0.95\textwidth]{optimizer_benchmark.png}
-\caption{Surrogate benchmark (5 independently fitted surrogates $\times$ 7 seeds). Median archive hypervolume against the number of evaluations (the dashed line marks the real budget), and final-population hypervolume. Random search leads at 150 evaluations; LHFiD leads from about 336.}
-\label{fig:optimizers}
-\end{figure*}
-
-This benchmark asks how many evaluations a many-objective algorithm needs before its selection pays off. The surrogates are accurate (leave-one-search-seed-out Spearman correlation of at least 0.94 for every objective; within the reference box, CLIP reaches 0.61--0.69, close to the 0.71 reliability ceiling of measured CLIP). At the real budget of 150 evaluations, random search still leads (four objectives: 0.267 against 0.217--0.227 median archive hypervolume), matching the real searches. \textbf{With 3{,}360 evaluations and six objectives, LHFiD outperforms NSGA-III, NSGA-II and random search} on archive hypervolume (medians 0.258, 0.232, 0.213 and 0.215) and leads NSGA-III and NSGA-II on final-population hypervolume (0.199, 0.139 and 0.105). Every claimed difference is Holm-significant with the same sign under all surrogates, and LHFiD's lead over NSGA-III grows with the number of objectives ($+0.022$ at four, $+0.064$ at six), the regime its high-fidelity dominance is designed for. The many-objective algorithms overtake random search between about 336 and 840 evaluations (Figure~\ref{fig:optimizers}), several times the real budget. Evaluated for real, 25 optimizer-chosen points closely match the surrogate's predictions (mean absolute error: CLIP 0.32, latency about 3\%, GFLOPs about 2\%), and 24 of them lie inside the reference box.
-
-\subsection{Surrogate-assisted LHFiD}
+\subsection{SA-LHFiD on real hardware (C2)}
 \label{sec:c2}
-
-\begin{table}[t]
-\centering
-\small
-\begin{tabular}{@{}lrr@{}}
-\toprule
-Arm (150 evaluations) & HGB truth & RF truth \\
-\midrule
-\textbf{SA-LHFiD} & \textbf{0.415} & \textbf{0.338} \\
-SA-LHFiD, noise-aware ties & 0.395 & 0.329 \\
-SA-MOEA/D (extension) & 0.374 & 0.320 \\
-SA-RVEA (extension) & 0.369 & 0.314 \\
-LHFiD & 0.333 & 0.263 \\
-SA-NSGA-II & 0.303 & 0.257 \\
-Random & 0.292 & 0.268 \\
-NSGA-II & 0.260 & 0.208 \\
-\bottomrule
-\end{tabular}
-\caption{Pre-registered simulation: median true hypervolume over 31 seeds. The ``truth'' is a different model family fitted to all 900 real evaluations, with CLIP and fidelity noise calibrated to the measured reliabilities.}
-\label{tab:sim}
-\end{table}
-
-\paragraph{Simulation.} SA-LHFiD gives LHFiD the evaluations it needs by letting it run on a surrogate. In the pre-registered simulation (Table~\ref{tab:sim}), SA-LHFiD outperforms random search by 26--42\% as well as NSGA-II, plain LHFiD and SA-NSGA-II under both truth models (Holm $p \leq 1.6\times10^{-5}$), and outperforms SA-RVEA under both ($p \leq 0.011$). Surrogate assistance pays off only with a selector built for many objectives: SA-NSGA-II is no better than random search. A noise-aware variant of the tie rule brings no further gain.
 
 \begin{table}[t]
 \centering
@@ -293,9 +262,46 @@ NSGA-II & 4.96 & 2.31--6.63 & 27\% \\
 \label{fig:c2}
 \end{figure*}
 
-\paragraph{Real evaluations (C2).} On real hardware, SA-LHFiD outperforms all three alternatives (Table~\ref{tab:c2}, Figure~\ref{fig:c2}; Holm $p=0.0065$ for each, raw $p=0.0022$, the smallest possible with six runs per arm). Its median hypervolume is 44\% higher than that of random search, 36\% higher than SA-NSGA-II and 46\% higher than NSGA-II, and its worst seed is at least as good as the best seed of every other arm. The result holds when latency is replaced by drift-free GFLOPs ($p=0.0022$ for every comparison) and when CLIP is left out of the hypervolume ($p \leq 0.026$). After the random start, 84\% of SA-LHFiD's real evaluations land inside the reference box, 3.1--3.6$\times$ the rate of the other methods, exactly the ordering the simulation predicted.
+\textbf{SA-LHFiD finds markedly better configurations than every alternative.} With the same 150 real evaluations, its median calibration hypervolume is 44\% higher than that of random search, 36\% higher than SA-NSGA-II and 46\% higher than NSGA-II (Table~\ref{tab:c2}, Figure~\ref{fig:c2}; Holm $p=0.0065$ for each comparison, raw $p=0.0022$, the smallest possible with six runs per arm). The separation is complete: SA-LHFiD's worst seed is at least as good as the best seed of every other method. The advantage holds when latency is replaced by drift-free GFLOPs ($p=0.0022$ for every comparison) and when CLIP is left out of the hypervolume ($p \leq 0.026$), so it depends neither on timing noise nor on the noisy quality metric.
 
-\subsection{What makes SA-LHFiD work: ablations}
+SA-LHFiD also uses its budget far more efficiently. After the 50 random starts, 84\% of its real evaluations land inside the reference box, 3.1--3.6$\times$ the rate of the other methods. It concentrates on int8 configurations with Flexiffusion schedules or 6-step DPM-Solver++, at about 190--210\,ms and 780--810\,MB with CLIP close to the reference on calibration.
+
+\subsection{Why SA-LHFiD works}
+\label{sec:optimizers}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{optimizer_benchmark.png}
+\caption{Surrogate benchmark (5 independently fitted surrogates $\times$ 7 seeds). Median archive hypervolume against the number of evaluations (the dashed line marks the real budget), and final-population hypervolume. Random search leads at 150 evaluations; LHFiD leads from about 336.}
+\label{fig:optimizers}
+\end{figure*}
+
+\paragraph{LHFiD needs more evaluations than a real search can afford.} The surrogate benchmark (Figure~\ref{fig:optimizers}) measures how many evaluations a many-objective algorithm needs before its selection pays off. \textbf{With 3{,}360 evaluations and six objectives, LHFiD outperforms NSGA-III, NSGA-II and random search} on archive hypervolume (medians 0.258, 0.232, 0.213 and 0.215) and leads on final-population hypervolume (0.199, 0.139 and 0.105). Every claimed difference is Holm-significant with the same sign under all five surrogates, and LHFiD's lead over NSGA-III grows with the number of objectives ($+0.022$ at four, $+0.064$ at six), the regime its high-fidelity dominance is designed for. However, the many-objective algorithms overtake random search only after about 336--840 evaluations, several times the real budget; at 150 evaluations random search still leads (0.267 against 0.217--0.227 with four objectives), as in the real searches of \S\ref{sec:search}. The surrogates are accurate enough for this comparison: their leave-one-search-seed-out Spearman correlation is at least 0.94 for every objective, and 25 optimizer-chosen points evaluated for real match their predictions closely (mean absolute error: CLIP 0.32, latency about 3\%, GFLOPs about 2\%), with 24 of the 25 inside the reference box.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Arm (150 evaluations) & HGB truth & RF truth \\
+\midrule
+\textbf{SA-LHFiD} & \textbf{0.415} & \textbf{0.338} \\
+SA-LHFiD, noise-aware ties & 0.395 & 0.329 \\
+SA-MOEA/D (extension) & 0.374 & 0.320 \\
+SA-RVEA (extension) & 0.369 & 0.314 \\
+LHFiD & 0.333 & 0.263 \\
+SA-NSGA-II & 0.303 & 0.257 \\
+Random & 0.292 & 0.268 \\
+NSGA-II & 0.260 & 0.208 \\
+\bottomrule
+\end{tabular}
+\caption{Pre-registered simulation: median true hypervolume over 31 seeds. The ``truth'' is a different model family fitted to all 900 real evaluations, with CLIP and fidelity noise calibrated to the measured reliabilities.}
+\label{tab:sim}
+\end{table}
+
+\paragraph{A surrogate supplies those evaluations.} SA-LHFiD lets LHFiD spend its thousands of evaluations on a surrogate instead of the GPU. The pre-registered simulation (Table~\ref{tab:sim}), run before any real SA-LHFiD job, predicted the real-hardware outcome: SA-LHFiD outperforms random search by 26--42\%, as well as NSGA-II, plain LHFiD and SA-NSGA-II, under both truth models (Holm $p \leq 1.6\times10^{-5}$), and outperforms SA-RVEA under both ($p \leq 0.011$). A noise-aware variant of the tie rule brings no further gain.
+
+\subsection{What drives the gain: LHFiD's selection}
 \label{sec:ablation}
 
 \begin{table}[t]
@@ -318,7 +324,7 @@ Greedy-HV pick & $+0.001$ / $+0.001$ & none \\
 \label{tab:ablation}
 \end{table}
 
-Table~\ref{tab:ablation} shows that \textbf{LHFiD's selection is the active ingredient}. With the surrogate, budget and all other settings held fixed, replacing LHFiD by NSGA-III inside the loop lowers both the archive hypervolume and the hypervolume of the five-point deliverable set under both truth models ($p \leq 2\times10^{-5}$ for the archive). No other change has an effect that holds under both truths, apart from the weaker k-NN surrogate: tree ensembles and a Gaussian process work equally well, and the batch size, initial design, inner search effort and pick rule can be left at their defaults.
+\textbf{LHFiD's selection is the active ingredient.} Surrogate assistance alone is not enough: SA-NSGA-II is no better than random search in simulation and trails SA-LHFiD by 36\% on real hardware. The pre-registered ablations (Table~\ref{tab:ablation}) confirm this with every other setting fixed: replacing LHFiD by NSGA-III inside the loop is the only change that lowers both the archive hypervolume and the hypervolume of the five-point deliverable set under both truth models ($p \leq 2\times10^{-5}$ for the archive). Apart from the weaker k-NN surrogate, no other setting matters robustly: tree ensembles and a Gaussian process work equally well, and the batch size, initial design, inner search effort and pick rule can stay at their defaults, which makes SA-LHFiD easy to apply.
 
 \section{Conclusion and Future Work}
 
